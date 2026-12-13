@@ -31,6 +31,12 @@ class FakeCentral extends Fake implements UniversalBlePlatform {
   }
 
   @override
+  void setSkipDuplicates(bool enabled) {}
+
+  @override
+  void resetScanDeduplication() {}
+
+  @override
   Future<bool> enableBluetooth() async {
     enableBluetoothCalls++;
     return true;

@@ -9,8 +9,8 @@
 [![Platform](https://img.shields.io/badge/platform-Android%20%7C%20iOS%20%7C%20macOS%20%7C%20Windows%20%7C%20Linux-lightgrey)](https://github.com/Navideck/nearby)
 [![GitHub stars](https://img.shields.io/github/stars/Navideck/nearby?style=social)](https://github.com/Navideck/nearby)
 [![pub points](https://img.shields.io/pub/points/nearby?color=2E7D32)](https://pub.dev/packages/nearby/score)
-[![Flutter](https://img.shields.io/badge/Flutter-%3E%3D3.3.0-FF2E63.svg?logo=flutter)](https://flutter.dev)
-[![Dart](https://img.shields.io/badge/Dart-%3E%3D3.10.4-FF2E63.svg?logo=dart)](https://dart.dev)
+[![Flutter](https://img.shields.io/badge/Flutter-%3E%3D3.44.0-FF2E63.svg?logo=flutter)](https://flutter.dev)
+[![Dart](https://img.shields.io/badge/Dart-%3E%3D3.12.0-FF2E63.svg?logo=dart)](https://dart.dev)
 
 A transport-agnostic Flutter plugin for secure peer-to-peer discovery, data transfer, and connectionless broadcasting across local Wi-Fi/LAN and Bluetooth Low Energy (BLE).
 

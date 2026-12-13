@@ -8,7 +8,8 @@ import 'security_manager.dart';
 const int kMagicByte0 = 0x4E;
 const int kMagicByte1 = 0x42;
 const int kProtocolVersion = 3;
-const int kHeaderLength = 20; // 2 (magic) + 1 (version) + 1 (type) + 8 (payloadId) + 4 (sequence) + 4 (length)
+const int kHeaderLength =
+    20; // 2 (magic) + 1 (version) + 1 (type) + 8 (payloadId) + 4 (sequence) + 4 (length)
 const int kMaxFrameBodyLength = 16 * 1024 * 1024; // 16 MB max frame body
 const int kMaxFramerBufferLength = 32 * 1024 * 1024; // 32 MB max buffer
 

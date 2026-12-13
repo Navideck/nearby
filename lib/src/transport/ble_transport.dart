@@ -60,7 +60,10 @@ class BleTransport implements NearbyTransport {
         attempts++;
         final remaining = deadline.difference(DateTime.now());
         if (remaining <= Duration.zero) {
-          throw TimeoutException('BLE connect timed out after $timeout', timeout);
+          throw TimeoutException(
+            'BLE connect timed out after $timeout',
+            timeout,
+          );
         }
         try {
           final connectRemaining = deadline.difference(DateTime.now());
@@ -304,8 +307,9 @@ class BlePeripheralTransport implements NearbyTransport {
     // Windows WinRT GATT server does not support targeting a specific client device ID
     // when sending characteristic notifications/indications, returning a 'not-supported'
     // error if deviceId is provided. Passing null targets all subscribed centrals.
-    final targetDeviceId =
-        defaultTargetPlatform == TargetPlatform.windows ? null : _deviceId;
+    final targetDeviceId = defaultTargetPlatform == TargetPlatform.windows
+        ? null
+        : _deviceId;
 
     return _chunkSender.sendChunks(
       data: data,

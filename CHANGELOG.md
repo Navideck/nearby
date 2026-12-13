@@ -1,3 +1,8 @@
+## 0.2.1
+
+* Android: migrate to built-in Kotlin. The plugin no longer applies the Kotlin Gradle Plugin, so it no longer triggers Flutter's KGP deprecation warning.
+* Raise the minimum Flutter version to 3.44.0 and Dart to 3.12.0.
+
 ## 0.2.0
 * Upgrade universal_ble to 3.0
 * Migrate to new universal_ble APIs
