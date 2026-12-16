@@ -1,3 +1,8 @@
+## 0.2.2
+
+* Fix BLE coexistence with host apps using `universal_ble`: per-device streams replace global callback overrides, host GATT services are preserved, and peripheral advertising is coordinated through the new `BlePeripheralCoordinator`.
+* Prefer IPv4 addresses when resolving Bonsoir/mDNS services, avoiding unusable IPv6 link-local addresses while the TCP server is IPv4-only.
+
 ## 0.2.1
 
 * Android: migrate to built-in Kotlin. The plugin no longer applies the Kotlin Gradle Plugin, so it no longer triggers Flutter's KGP deprecation warning.
