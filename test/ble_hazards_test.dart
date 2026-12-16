@@ -161,12 +161,16 @@ class _TestPeripheralPlatform extends UniversalBlePeripheralUnsupported {
   int startAdvertisingCalls = 0;
   int stopAdvertisingCalls = 0;
   int clearServicesCalls = 0;
+  bool rejectStartWhileAdvertising = false;
+  Completer<void>? availabilityGate;
   OnPeripheralWriteRequest? writeHandler;
   OnPeripheralReadRequest? readHandler;
 
   @override
-  Future<PeripheralReadinessState> getAvailabilityState() async =>
-      PeripheralReadinessState.ready;
+  Future<PeripheralReadinessState> getAvailabilityState() async {
+    await availabilityGate?.future;
+    return PeripheralReadinessState.ready;
+  }
 
   @override
   Future<PeripheralAdvertisingState> getAdvertisingState() async =>
@@ -208,6 +212,9 @@ class _TestPeripheralPlatform extends UniversalBlePeripheralUnsupported {
     PeripheralPlatformConfig? platformConfig,
   }) async {
     startAdvertisingCalls++;
+    if (rejectStartWhileAdvertising && advertisedServices != null) {
+      throw StateError('Already advertising');
+    }
     advertisedServices = List.of(services);
     advertisedLocalName = localName;
     advertisedManufacturer = manufacturerData;
@@ -408,6 +415,177 @@ void main() {
 
         await channel.dispose();
         expect(peripheral.stopAdvertisingCalls, stopsAfterDiscovery);
+
+        await discovery.dispose();
+      },
+    );
+
+    test(
+      'BleDiscoveryService revokes an active BroadcastChannel advertisement before GATT advertising',
+      () async {
+        peripheral.rejectStartWhileAdvertising = true;
+        final channel = BroadcastChannel(
+          config: const BroadcastChannelConfig(
+            channelId: 'revoke-test',
+            strategy: DiscoveryStrategy.bleOnly,
+          ),
+          senderId: 'sender',
+        );
+        await channel.send(Uint8List.fromList([1, 2, 3, 4]));
+        expect(channel.isBleAdvertising, isTrue);
+        expect(peripheral.advertisedServices, isNotNull);
+
+        final discovery = BleDiscoveryService();
+        await discovery.startAdvertising(
+          peerId: 'peer-a',
+          displayName: 'Node A',
+        );
+
+        expect(discovery.isAdvertising, isTrue);
+        expect(channel.isBleAdvertising, isFalse);
+        final nearbyUuid = BleUuidParser.string(kNearbyBleServiceUuid);
+        expect(peripheral.advertisedServices, equals([nearbyUuid]));
+
+        final startsAfterDiscovery = peripheral.startAdvertisingCalls;
+        await channel.send(Uint8List.fromList([5, 6, 7, 8]));
+        expect(peripheral.startAdvertisingCalls, startsAfterDiscovery);
+
+        await discovery.stopAdvertising();
+        expect(peripheral.advertisedServices, isNull);
+        expect(peripheral.registeredServices, isEmpty);
+
+        await discovery.dispose();
+        await channel.dispose();
+      },
+    );
+
+    test(
+      'BleDiscoveryService handles asynchronous advertising errors and releases the lease',
+      () async {
+        var resumed = 0;
+        BlePeripheralCoordinator.instance.resumeInterruptedAdvertising =
+            () async {
+              resumed++;
+            };
+        final discovery = BleDiscoveryService();
+        await discovery.startAdvertising(
+          peerId: 'peer-a',
+          displayName: 'Node A',
+        );
+
+        expect(discovery.isAdvertising, isTrue);
+        expect(await BroadcastChannel.isBleAvailable(), isFalse);
+
+        peripheral.updateAdvertisingState(
+          BlePeripheralAdvertisingStateChanged(
+            PeripheralAdvertisingState.error,
+            'Already started',
+          ),
+        );
+        await pumpEventQueue();
+
+        expect(discovery.isAdvertising, isFalse);
+        expect(await BroadcastChannel.isBleAvailable(), isTrue);
+        expect(resumed, 1);
+        expect(peripheral.advertisedServices, isNull);
+        expect(peripheral.registeredServices, isEmpty);
+        expect(peripheral.writeHandler, isNull);
+        expect(peripheral.readHandler, isNull);
+
+        await discovery.dispose();
+      },
+    );
+
+    test(
+      'stopAdvertising during an in-flight start cleans up without leaking the advertisement',
+      () async {
+        peripheral.availabilityGate = Completer<void>();
+        final discovery = BleDiscoveryService();
+        final start = discovery.startAdvertising(
+          peerId: 'peer-a',
+          displayName: 'Node A',
+        );
+        await pumpEventQueue();
+        expect(discovery.isAdvertising, isTrue);
+
+        final stop = discovery.stopAdvertising();
+        peripheral.availabilityGate!.complete();
+        await Future.wait([start, stop]);
+
+        expect(discovery.isAdvertising, isFalse);
+        expect(peripheral.advertisedServices, isNull);
+        expect(peripheral.registeredServices, isEmpty);
+        expect(peripheral.writeHandler, isNull);
+        expect(peripheral.readHandler, isNull);
+        expect(
+          await BlePeripheralCoordinator.instance
+              .isExclusiveAdvertisingActive(),
+          isFalse,
+        );
+
+        await discovery.dispose();
+      },
+    );
+
+    test(
+      'BleDiscoveryService preserves external GATT handlers while active and after stopping',
+      () async {
+        const hidCharacteristic = '00002a4d-0000-1000-8000-00805f9b34fb';
+        final hostWrites = <String>[];
+        PeripheralWriteRequestResult hostWrite(
+          String deviceId,
+          String characteristicId,
+          int offset,
+          Uint8List? value,
+        ) {
+          hostWrites.add(characteristicId);
+          return PeripheralWriteRequestResult(status: 0);
+        }
+
+        PeripheralReadRequestResult hostRead(
+          String deviceId,
+          String characteristicId,
+          int offset,
+          Uint8List? value,
+        ) {
+          return PeripheralReadRequestResult(
+            value: Uint8List.fromList([0x42]),
+            status: 0,
+          );
+        }
+
+        BlePeripheralCoordinator.instance.setExternalRequestHandlers(
+          onWrite: hostWrite,
+          onRead: hostRead,
+        );
+        expect(peripheral.writeHandler, same(hostWrite));
+        expect(peripheral.readHandler, same(hostRead));
+
+        final discovery = BleDiscoveryService();
+        await discovery.startAdvertising(
+          peerId: 'peer-a',
+          displayName: 'Node A',
+        );
+
+        final writeResult = peripheral.writeHandler!(
+          'host-central',
+          hidCharacteristic,
+          0,
+          Uint8List.fromList([1]),
+        );
+        expect(writeResult?.status, 0);
+        expect(hostWrites, [hidCharacteristic]);
+        final readResult = peripheral.readHandler!(
+          'host-central',
+          hidCharacteristic,
+          0,
+          null,
+        );
+        expect(readResult?.value, equals([0x42]));
+
+        await discovery.stopAdvertising();
+        expect(peripheral.writeHandler, same(hostWrite));
+        expect(peripheral.readHandler, same(hostRead));
 
         await discovery.dispose();
       },

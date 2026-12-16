@@ -60,6 +60,20 @@ class BroadcastChannel {
   Future<void>? _startingBroadcast, _startingListen, _bleSending;
   StreamSubscription<BlePeripheralAdvertisingStateChanged>? _advertisingState;
 
+  void _setBleAdvertising(bool active) {
+    if (_bleAdvertising == active) return;
+    _bleAdvertising = active;
+    final coordinator = BlePeripheralCoordinator.instance;
+    if (active) {
+      coordinator.registerActiveBroadcaster(
+        this,
+        () => _setBleAdvertising(false),
+      );
+    } else {
+      coordinator.unregisterActiveBroadcaster(this);
+    }
+  }
+
   BroadcastChannel({required this.config, String? senderId, this.displayName})
     : senderId =
           senderId ??
@@ -143,7 +157,7 @@ class BroadcastChannel {
         event,
       ) {
         if (event.state == PeripheralAdvertisingState.error) {
-          _bleAdvertising = false;
+          _setBleAdvertising(false);
           _fail(
             DiscoveryMedium.ble,
             StateError(event.error ?? 'BLE advertising failed'),
@@ -225,16 +239,16 @@ class BroadcastChannel {
         _bluetoothEnablePrompted = false;
         return true;
       case PeripheralReadinessState.bluetoothOff:
-        _bleAdvertising = false;
+        _setBleAdvertising(false);
         _promptEnableBluetoothIfNeeded();
         return false;
       case PeripheralReadinessState.unknown:
-        _bleAdvertising = false;
+        _setBleAdvertising(false);
         return false;
       case PeripheralReadinessState.unauthorized:
         throw StateError('BLE advertising $readiness');
       case PeripheralReadinessState.unsupported:
-        _bleAdvertising = false;
+        _setBleAdvertising(false);
         if (defaultTargetPlatform != TargetPlatform.android) {
           _bleUnavailable = true;
           throw StateError('BLE advertising $readiness');
@@ -252,30 +266,38 @@ class BroadcastChannel {
       _bleUnavailable = true;
     } else if (message.contains('bluetooth is not enabled') ||
         message.contains('bluetoothoff')) {
-      _bleAdvertising = false;
+      _setBleAdvertising(false);
       _promptEnableBluetoothIfNeeded();
     }
     _fail(DiscoveryMedium.ble, error);
   }
 
-  Future<void> _sendBle(Uint8List bytes) async {
+  Future<void> _sendBle(Uint8List bytes) {
+    return BlePeripheralCoordinator.instance.synchronized(
+      () => _sendBleLocked(bytes),
+    );
+  }
+
+  Future<void> _sendBleLocked(Uint8List bytes) async {
     try {
       if (await BlePeripheralCoordinator.instance
           .isExclusiveAdvertisingActive()) {
         // Yield BLE peripheral radio to the active GATT server or host app
         // advertiser without calling stopAdvertising() on their session.
-        _bleAdvertising = false;
+        _setBleAdvertising(false);
         return;
       }
       final readiness = await UniversalBlePeripheral.getAvailabilityState();
       if (!_isBroadcasting || !_canAdvertise(readiness)) return;
       if (await BlePeripheralCoordinator.instance
           .isExclusiveAdvertisingActive()) {
-        _bleAdvertising = false;
+        _setBleAdvertising(false);
         return;
       }
-      if (_bleAdvertising) await UniversalBlePeripheral.stopAdvertising();
-      _bleAdvertising = false;
+      if (_bleAdvertising) {
+        await UniversalBlePeripheral.stopAdvertising();
+        _setBleAdvertising(false);
+      }
       if (!_isBroadcasting) return;
       final apple =
           defaultTargetPlatform == TargetPlatform.iOS ||
@@ -292,7 +314,7 @@ class BroadcastChannel {
           ),
         ),
       );
-      _bleAdvertising = true;
+      _setBleAdvertising(true);
     } catch (e) {
       _handleBleSendError(e);
     }
@@ -304,8 +326,9 @@ class BroadcastChannel {
     await _startingBroadcast;
     await _bleSending;
     await _network.stopSending();
-    if (_bleAdvertising) {
-      _bleAdvertising = false;
+    await BlePeripheralCoordinator.instance.synchronized(() async {
+      if (!_bleAdvertising) return;
+      _setBleAdvertising(false);
       if (!await BlePeripheralCoordinator.instance
           .isExclusiveAdvertisingActive()) {
         try {
@@ -314,7 +337,7 @@ class BroadcastChannel {
           _fail(DiscoveryMedium.ble, e);
         }
       }
-    }
+    });
     await _advertisingState?.cancel();
     _advertisingState = null;
   }
