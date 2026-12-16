@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:bonsoir/bonsoir.dart';
 import 'package:crypto/crypto.dart';
@@ -92,10 +93,9 @@ class BonsoirDiscoveryService {
           final peerId = attributes['id'] ?? service.name;
           final displayName = attributes['name'] ?? service.name;
           final ip =
-              service.hostAddress ??
-              (service.hostAddresses.isNotEmpty
-                  ? service.hostAddresses.first
-                  : null) ??
+              BonsoirDiscoveryService.pickHostAddress(
+                service.hostAddresses,
+              ) ??
               service.hostname;
           final port = service.port > 0
               ? service.port
@@ -148,6 +148,28 @@ class BonsoirDiscoveryService {
     await stopBrowsing();
     await _peerFoundController.close();
     await _peerLostController.close();
+  }
+
+  /// Picks a usable IPv4 address from the resolved mDNS host addresses.
+  ///
+  /// The TCP server only binds IPv4, so IPv6 addresses (including link-local
+  /// ones such as `fe80::...%en0`) cannot be connected to. Prefers regular
+  /// IPv4 addresses and falls back to an IPv4 link-local address if that is all
+  /// that was advertised.
+  static String? pickHostAddress(List<String> addresses) {
+    String? linkLocal;
+    for (final address in addresses) {
+      final parsed = InternetAddress.tryParse(address);
+      if (parsed == null || parsed.type != InternetAddressType.IPv4) {
+        continue;
+      }
+      if (parsed.isLinkLocal) {
+        linkLocal ??= address;
+        continue;
+      }
+      return address;
+    }
+    return linkLocal;
   }
 
   /// Fits the instance name into one 63-byte DNS label without splitting UTF-8.
