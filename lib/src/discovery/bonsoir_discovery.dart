@@ -93,9 +93,7 @@ class BonsoirDiscoveryService {
           final peerId = attributes['id'] ?? service.name;
           final displayName = attributes['name'] ?? service.name;
           final ip =
-              BonsoirDiscoveryService.pickHostAddress(
-                service.hostAddresses,
-              ) ??
+              BonsoirDiscoveryService.pickHostAddress(service.hostAddresses) ??
               service.hostname;
           final port = service.port > 0
               ? service.port
