@@ -38,14 +38,15 @@ class BleTransportRegistry {
     _cancelCentralSubscriptions(key);
     _centralTransports[key] = transport;
 
-    final valueSub = UniversalBle.characteristicValueStream(
-      deviceId,
-      kNearbyBleRxCharUuid,
-    ).listen((value) {
-      if (!transport.isClosed) {
-        transport.framer.addBytes(value);
-      }
-    });
+    final valueSub =
+        UniversalBle.characteristicValueStream(
+          deviceId,
+          kNearbyBleRxCharUuid,
+        ).listen((value) {
+          if (!transport.isClosed) {
+            transport.framer.addBytes(value);
+          }
+        });
 
     final connectionSub = UniversalBle.connectionChangeStream(deviceId).listen((
       update,
