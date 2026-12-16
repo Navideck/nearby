@@ -80,6 +80,52 @@ void main() {
     );
   });
 
+  group('BonsoirDiscoveryService.pickHostAddress', () {
+    test('skips IPv6 addresses and picks IPv4', () {
+      expect(
+        BonsoirDiscoveryService.pickHostAddress([
+          'fe80::7c59:e0ff:fe7b:c241%en0',
+          'fd00::1',
+          '192.168.1.20',
+          '10.0.0.5',
+        ]),
+        '192.168.1.20',
+      );
+    });
+
+    test('prefers a regular IPv4 address over IPv4 link-local', () {
+      expect(
+        BonsoirDiscoveryService.pickHostAddress([
+          'fe80::1%en0',
+          '169.254.10.2',
+          '192.168.1.20',
+        ]),
+        '192.168.1.20',
+      );
+    });
+
+    test('falls back to IPv4 link-local when it is the only IPv4 address', () {
+      expect(
+        BonsoirDiscoveryService.pickHostAddress([
+          'fe80::1%en0',
+          '169.254.10.2',
+        ]),
+        '169.254.10.2',
+      );
+    });
+
+    test('returns null when no IPv4 address is available', () {
+      expect(
+        BonsoirDiscoveryService.pickHostAddress([
+          'fe80::7c59:e0ff:fe7b:c241%en0',
+          'not-an-ip',
+        ]),
+        isNull,
+      );
+      expect(BonsoirDiscoveryService.pickHostAddress([]), isNull);
+    });
+  });
+
   group('BonsoirDiscoveryService.formatServiceType', () {
     test('returns fully-qualified _udp types as-is', () {
       expect(

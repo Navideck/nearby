@@ -11,10 +11,6 @@ class FakeCentral extends Fake implements UniversalBlePlatform {
   @override
   bool get hasAddressDeviceIds => true;
   @override
-  void setSkipDuplicates(bool enabled) {}
-  @override
-  void resetScanDeduplication() {}
-  @override
   Stream<BleDevice> get scanStream => packets.stream;
   @override
   set onScanResultUpdate(OnScanResult? value) => callback = value;
