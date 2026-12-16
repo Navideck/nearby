@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:universal_ble/universal_ble.dart';
 
 import '../models/peer.dart';
+import '../transport/ble/ble_peripheral_coordinator.dart';
 import '../transport/ble/ble_scan_dispatcher.dart';
 import '../transport/ble_transport.dart';
 
@@ -19,8 +20,12 @@ class BleDiscoveryService {
 
   bool _isScanning = false;
   bool _isAdvertising = false;
+  bool _ownsPeripheralHandlers = false;
+  String? _registeredServiceUuid;
   StreamSubscription? _connectionStateSub;
   StreamSubscription? _mtuSub;
+  Future<void> _advertisingOperation = Future.value();
+  int _advertisingGeneration = 0;
 
   String? _currentTargetUuid;
   String? _currentServiceId;
@@ -186,6 +191,19 @@ class BleDiscoveryService {
     return Uint8List.fromList([0x01, ...utf8.encode(boundedPeerId)]);
   }
 
+  Future<T> _serializeAdvertising<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    final previous = _advertisingOperation;
+    _advertisingOperation = previous.then((_) async {
+      try {
+        completer.complete(await action());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    });
+    return completer.future;
+  }
+
   /// Starts BLE peripheral advertising and sets up GATT server characteristics.
   Future<void> startAdvertising({
     required String peerId,
@@ -193,146 +211,185 @@ class BleDiscoveryService {
     String? serviceUuid,
     String? serviceId,
     Map<String, String> metadata = const {},
-  }) async {
-    await stopAdvertising();
-    _isAdvertising = true;
+  }) {
+    return _serializeAdvertising(() async {
+      await _stopAdvertising();
+      _isAdvertising = true;
+      final generation = ++_advertisingGeneration;
 
-    final targetUuid =
-        serviceUuid ??
-        (serviceId != null
-            ? generateServiceUuid(serviceId)
-            : kNearbyBleServiceUuid);
-
-    // Manufacturer payload capped at 27 bytes to strictly avoid BLE scan response overflow
-    final mfgData = createManufacturerPayload(
-      peerId: peerId,
-      serviceId: serviceId,
-      metadata: metadata,
-    );
-
-    // Truncate name if necessary to fit BLE advertising packet limits
-    final truncatedName = displayName.length > 14
-        ? displayName.substring(0, 14)
-        : displayName;
-
-    try {
-      // Ensure peripheral manager readiness state is ready before advertising
-      int attempts = 0;
-      while (attempts < 20) {
-        final state = await UniversalBlePeripheral.getAvailabilityState();
-        if (state == PeripheralReadinessState.ready) break;
-        if (state == PeripheralReadinessState.unsupported ||
-            state == PeripheralReadinessState.unauthorized) {
-          break;
+      try {
+        // Take the single peripheral advertiser from opportunistic broadcast
+        // channels (and an active host advertiser) before starting GATT
+        // advertising. The host can restore its session via
+        // resumeInterruptedAdvertising when Nearby releases this lease.
+        final acquiredExclusive = await BlePeripheralCoordinator.instance
+            .acquireExclusive(this);
+        if (acquiredExclusive) {
+          try {
+            await UniversalBlePeripheral.stopAdvertising();
+          } catch (_) {}
         }
-        await Future.delayed(const Duration(milliseconds: 100));
-        attempts++;
-      }
 
-      // Setup GATT Server handlers
-      UniversalBlePeripheral.setWriteRequestHandlers((
-        String deviceId,
-        String characteristicId,
-        int offset,
-        Uint8List? value,
-      ) {
-        if (value != null && value.isNotEmpty) {
-          if (BleUuidParser.compareStrings(
-            characteristicId,
-            kNearbyBleTxCharUuid,
-          )) {
-            BlePeripheralTransport.handleIncomingWrite(deviceId, value);
-          }
-        }
-        return PeripheralWriteRequestResult(status: 0);
-      });
+        final targetUuid =
+            serviceUuid ??
+            (serviceId != null
+                ? generateServiceUuid(serviceId)
+                : kNearbyBleServiceUuid);
 
-      UniversalBlePeripheral.setReadRequestHandlers((
-        String deviceId,
-        String characteristicId,
-        int offset,
-        Uint8List? value,
-      ) {
-        return PeripheralReadRequestResult(value: Uint8List(0), status: 0);
-      });
-
-      _connectionStateSub = UniversalBlePeripheral.connectionStateStream.listen(
-        (event) {
-          if (!event.connected) {
-            BlePeripheralTransport.handleDisconnected(event.deviceId);
-          }
-        },
-      );
-
-      _mtuSub = UniversalBlePeripheral.mtuChangedStream.listen((event) {
-        BlePeripheralTransport.handleMtuChanged(
-          event.deviceId,
-          event.mtu.toInt(),
+        // Manufacturer payload capped to 27 bytes to strictly avoid BLE scan response overflow
+        final mfgData = createManufacturerPayload(
+          peerId: peerId,
+          serviceId: serviceId,
+          metadata: metadata,
         );
-      });
 
-      _advertisingStateSub = UniversalBlePeripheral.advertisingStateStream
-          .listen((event) {
-            if (event.state == PeripheralAdvertisingState.error) {
-              debugPrint('UniversalBle BLE Advertising Error: ${event.error}');
+        // Truncate name if necessary to fit BLE advertising packet limits
+        final truncatedName = displayName.length > 14
+            ? displayName.substring(0, 14)
+            : displayName;
+
+        // Ensure peripheral manager readiness state is ready before advertising
+        int attempts = 0;
+        while (attempts < 20) {
+          final state = await UniversalBlePeripheral.getAvailabilityState();
+          if (state == PeripheralReadinessState.ready) break;
+          if (state == PeripheralReadinessState.unsupported ||
+              state == PeripheralReadinessState.unauthorized) {
+            break;
+          }
+          await Future.delayed(const Duration(milliseconds: 100));
+          attempts++;
+        }
+
+        // Setup GATT Server handlers without replacing host handlers.
+        _ownsPeripheralHandlers = true;
+        BlePeripheralCoordinator.instance.installNearbyRequestHandlers(
+          onWrite: (deviceId, characteristicId, offset, value) {
+            if (value != null && value.isNotEmpty) {
+              if (BleUuidParser.compareStrings(
+                characteristicId,
+                kNearbyBleTxCharUuid,
+              )) {
+                BlePeripheralTransport.handleIncomingWrite(deviceId, value);
+              }
             }
-          });
+            return PeripheralWriteRequestResult(status: 0);
+          },
+          onRead: (deviceId, characteristicId, offset, value) {
+            return PeripheralReadRequestResult(value: Uint8List(0), status: 0);
+          },
+        );
 
-      // Set up GATT Server service and characteristics
-      final service = BlePeripheralService(
-        uuid: targetUuid,
-        characteristics: [
-          BlePeripheralCharacteristic(
-            uuid: kNearbyBleTxCharUuid,
-            properties: [
-              CharacteristicProperty.write,
-              CharacteristicProperty.writeWithoutResponse,
-            ],
-            permissions: [PeripheralAttributePermission.writeable],
+        _connectionStateSub = UniversalBlePeripheral.connectionStateStream
+            .listen((event) {
+              if (!event.connected) {
+                BlePeripheralTransport.handleDisconnected(event.deviceId);
+              }
+            });
+
+        _mtuSub = UniversalBlePeripheral.mtuChangedStream.listen((event) {
+          BlePeripheralTransport.handleMtuChanged(
+            event.deviceId,
+            event.mtu.toInt(),
+          );
+        });
+
+        _advertisingStateSub = UniversalBlePeripheral.advertisingStateStream
+            .listen((event) {
+              if (event.state == PeripheralAdvertisingState.error) {
+                debugPrint(
+                  'UniversalBle BLE Advertising Error: ${event.error}',
+                );
+                unawaited(_handleAdvertisingError(generation));
+              }
+            });
+
+        // Set up GATT Server service and characteristics
+        final service = BlePeripheralService(
+          uuid: targetUuid,
+          characteristics: [
+            BlePeripheralCharacteristic(
+              uuid: kNearbyBleTxCharUuid,
+              properties: [
+                CharacteristicProperty.write,
+                CharacteristicProperty.writeWithoutResponse,
+              ],
+              permissions: [PeripheralAttributePermission.writeable],
+            ),
+            BlePeripheralCharacteristic(
+              uuid: kNearbyBleRxCharUuid,
+              properties: [
+                CharacteristicProperty.notify,
+                CharacteristicProperty.read,
+              ],
+              permissions: [PeripheralAttributePermission.readable],
+            ),
+          ],
+        );
+
+        // Remove only Nearby's target service UUID if previously registered so
+        // host application GATT services (such as BLE HID) are preserved.
+        try {
+          await UniversalBlePeripheral.removeService(targetUuid);
+        } catch (_) {}
+        await UniversalBlePeripheral.addService(service);
+        _registeredServiceUuid = targetUuid;
+
+        final advertiseLocalName =
+            defaultTargetPlatform == TargetPlatform.android
+            ? null
+            : truncatedName;
+
+        await UniversalBlePeripheral.startAdvertising(
+          services: [targetUuid],
+          localName: advertiseLocalName,
+          manufacturerData: ManufacturerData(0xFFFF, mfgData),
+          platformConfig: PeripheralPlatformConfig(
+            android: PeripheralAndroidOptions(
+              addManufacturerDataInScanResponse: true,
+            ),
           ),
-          BlePeripheralCharacteristic(
-            uuid: kNearbyBleRxCharUuid,
-            properties: [
-              CharacteristicProperty.notify,
-              CharacteristicProperty.read,
-            ],
-            permissions: [PeripheralAttributePermission.readable],
-          ),
-        ],
-      );
+        );
+      } catch (e) {
+        await _stopAdvertising();
+        rethrow;
+      }
+    });
+  }
 
-      await UniversalBlePeripheral.clearServices();
-      await UniversalBlePeripheral.addService(service);
-
-      final advertiseLocalName = defaultTargetPlatform == TargetPlatform.android
-          ? null
-          : truncatedName;
-
-      await UniversalBlePeripheral.startAdvertising(
-        services: [targetUuid],
-        localName: advertiseLocalName,
-        manufacturerData: ManufacturerData(0xFFFF, mfgData),
-        platformConfig: PeripheralPlatformConfig(
-          android: PeripheralAndroidOptions(
-            addManufacturerDataInScanResponse: true,
-          ),
-        ),
-      );
-    } catch (e) {
-      await stopAdvertising();
-      rethrow;
-    }
+  Future<void> _handleAdvertisingError(int generation) async {
+    try {
+      await _serializeAdvertising(() async {
+        if (generation != _advertisingGeneration || !_isAdvertising) return;
+        await _stopAdvertising();
+      });
+    } catch (_) {}
   }
 
   /// Stops BLE peripheral advertising.
-  Future<void> stopAdvertising() async {
+  Future<void> stopAdvertising() {
+    return _serializeAdvertising(_stopAdvertising);
+  }
+
+  Future<void> _stopAdvertising() async {
+    _advertisingGeneration++;
+    final ownsCoordinator = BlePeripheralCoordinator.instance.ownsExclusive(
+      this,
+    );
     if (!_isAdvertising &&
+        _registeredServiceUuid == null &&
+        !_ownsPeripheralHandlers &&
+        !ownsCoordinator &&
         _connectionStateSub == null &&
         _mtuSub == null &&
         _advertisingStateSub == null) {
       return;
     }
+    final wasAdvertising = _isAdvertising;
     _isAdvertising = false;
+    final registeredUuid = _registeredServiceUuid;
+    _registeredServiceUuid = null;
+
     await _connectionStateSub?.cancel();
     _connectionStateSub = null;
     await _mtuSub?.cancel();
@@ -340,10 +397,24 @@ class BleDiscoveryService {
     await _advertisingStateSub?.cancel();
     _advertisingStateSub = null;
 
-    try {
-      await UniversalBlePeripheral.stopAdvertising();
-      await UniversalBlePeripheral.clearServices();
-    } catch (_) {}
+    if (_ownsPeripheralHandlers) {
+      _ownsPeripheralHandlers = false;
+      try {
+        BlePeripheralCoordinator.instance.clearNearbyRequestHandlers();
+      } catch (_) {}
+    }
+
+    if (wasAdvertising) {
+      try {
+        await UniversalBlePeripheral.stopAdvertising();
+      } catch (_) {}
+    }
+    if (registeredUuid != null) {
+      try {
+        await UniversalBlePeripheral.removeService(registeredUuid);
+      } catch (_) {}
+    }
+    await BlePeripheralCoordinator.instance.releaseExclusive(this);
   }
 
   /// Disposes resources.
